@@ -2,7 +2,13 @@
 
 Portable `/done` installer for Codex, Claude Code, Gemini CLI, and Copilot CLI.
 
-## One-line install
+## One-line install (pinned, recommended)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/allmanr/done-bundle/v0.1.0/install.sh | bash -s -- --ref v0.1.0 --vault "/path/to/YourVault"
+```
+
+## One-line install (latest main)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/allmanr/done-bundle/main/install.sh | bash -s -- --vault "/path/to/YourVault"
