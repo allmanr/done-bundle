@@ -1,0 +1,23 @@
+description = "Wrap up the current session and save a handoff note to Obsidian"
+prompt = """
+Create an end-of-session handoff note for this conversation.
+
+Requirements:
+1. Generate concise markdown with these sections:
+- `## What Changed`
+- `## Key Decisions`
+- `## Open Questions`
+- `## Next Steps`
+- `## Risks or Watchouts`
+
+2. Persist it by running:
+
+```bash
+cat <<'EOF_DONE_NOTE' | $HOME/.local/bin/obsidian-done-note
+<session summary markdown>
+EOF_DONE_NOTE
+```
+
+3. Reply with only:
+Saved <absolute-path>
+"""

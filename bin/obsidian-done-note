@@ -1,0 +1,222 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+DEFAULT_VAULT="/mnt/c/Users/richa/OneDrive/Documents/TheVault"
+CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/obsidian-done/config.env"
+
+if [[ -f "$CONFIG_FILE" ]]; then
+  # shellcheck disable=SC1090
+  source "$CONFIG_FILE"
+fi
+
+vault="${OBSIDIAN_DONE_VAULT:-$DEFAULT_VAULT}"
+agent=""
+session_id=""
+
+usage() {
+  cat <<'USAGE'
+Usage: obsidian-done-note [--vault <path>] [--agent <name>] [--session-id <id>]
+
+Reads markdown body from stdin and writes an Obsidian session note.
+If stdin is empty, writes a template body.
+
+Config:
+- Reads OBSIDIAN_DONE_VAULT from:
+  1) process env
+  2) ${XDG_CONFIG_HOME:-~/.config}/obsidian-done/config.env
+USAGE
+}
+
+trim() {
+  awk '{$1=$1};1'
+}
+
+sanitize() {
+  printf '%s' "$1" | tr -cs 'A-Za-z0-9._-' '-'
+}
+
+detect_agent() {
+  local pid comm cmdline parent
+  pid="${PPID:-}"
+  local i=0
+  while [[ -n "$pid" && "$pid" != "0" && $i -lt 10 ]]; do
+    comm="$(ps -o comm= -p "$pid" 2>/dev/null | tr -d ' ' || true)"
+    cmdline="$(ps -o command= -p "$pid" 2>/dev/null || true)"
+
+    case "$comm" in
+      codex|claude|gemini|copilot)
+        printf '%s' "$comm"
+        return 0
+        ;;
+    esac
+
+    case "$cmdline" in
+      *"/codex"*|*" codex "*)
+        printf 'codex'
+        return 0
+        ;;
+      *"/claude"*|*" claude "*)
+        printf 'claude'
+        return 0
+        ;;
+      *"/gemini"*|*" gemini "*)
+        printf 'gemini'
+        return 0
+        ;;
+      *"/copilot"*|*" copilot "*)
+        printf 'copilot'
+        return 0
+        ;;
+    esac
+
+    parent="$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ' || true)"
+    [[ -z "$parent" ]] && break
+    pid="$parent"
+    i=$((i + 1))
+  done
+  printf 'unknown'
+}
+
+detect_session_id() {
+  local detected=""
+  case "$agent" in
+    codex)
+      local latest_codex
+      latest_codex="$(ls -1t "$HOME/.codex/sessions"/*/*/*/rollout-*.jsonl 2>/dev/null | head -n1 || true)"
+      if [[ -n "$latest_codex" ]]; then
+        detected="$(basename "$latest_codex" | sed -E 's/^rollout-[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}-[0-9]{2}-[0-9]{2}-([^.]*)\.jsonl$/\1/')"
+      fi
+      ;;
+    claude)
+      local latest_claude
+      latest_claude="$(ls -1t "$HOME/.claude/projects"/*/*.jsonl 2>/dev/null | head -n1 || true)"
+      if [[ -n "$latest_claude" ]]; then
+        detected="$(basename "$latest_claude" .jsonl)"
+      fi
+      ;;
+    gemini)
+      local latest_gemini
+      latest_gemini="$(ls -1t "$HOME/.gemini/tmp"/*/chats/session-*.json 2>/dev/null | head -n1 || true)"
+      if [[ -n "$latest_gemini" ]]; then
+        detected="$(basename "$latest_gemini" .json)"
+      fi
+      ;;
+    copilot)
+      local latest_copilot
+      latest_copilot="$(ls -1dt "$HOME/.copilot/session-state"/* 2>/dev/null | head -n1 || true)"
+      if [[ -n "$latest_copilot" ]]; then
+        detected="$(basename "$latest_copilot")"
+      fi
+      ;;
+  esac
+
+  if [[ -z "$detected" ]]; then
+    printf 'unknown'
+  else
+    printf '%s' "$detected"
+  fi
+}
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --vault)
+      shift
+      vault="${1:-}"
+      ;;
+    --agent)
+      shift
+      agent="${1:-}"
+      ;;
+    --session-id)
+      shift
+      session_id="${1:-}"
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "Unknown argument: $1" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+  shift
+ done
+
+if [[ -z "$agent" ]]; then
+  agent="$(detect_agent)"
+fi
+
+if [[ -z "$session_id" ]]; then
+  session_id="$(detect_session_id)"
+fi
+
+if [[ ! -d "$vault" ]]; then
+  echo "Vault path does not exist: $vault" >&2
+  echo "Set OBSIDIAN_DONE_VAULT in $CONFIG_FILE or pass --vault." >&2
+  exit 1
+fi
+
+repo_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+repo_name="$(basename "$repo_root")"
+branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "no-git")"
+commit="$(git rev-parse --short HEAD 2>/dev/null || echo "")"
+
+cwd="$PWD"
+now_iso="$(date -Iseconds)"
+year="$(date +%Y)"
+day="$(date +%Y-%m-%d)"
+ts="$(date +%Y%m%d-%H%M%S)"
+
+safe_agent="$(sanitize "$agent")"
+safe_repo="$(sanitize "$repo_name")"
+safe_session="$(sanitize "$session_id")"
+
+notes_dir="$vault/AI Sessions/$year/$day"
+mkdir -p "$notes_dir"
+
+basename_file="${ts}-${safe_agent}-${safe_repo}-${safe_session}.md"
+out_file="$notes_dir/$basename_file"
+
+body="$(cat)"
+if [[ -z "$(printf '%s' "$body" | trim)" ]]; then
+  body=$'## What Changed\n- \n\n## Key Decisions\n- \n\n## Open Questions\n- \n\n## Next Steps\n- \n\n## Risks or Watchouts\n- '
+fi
+
+cat > "$out_file" <<EOF_NOTE
+---
+created: "$now_iso"
+agent: "$agent"
+session_id: "$session_id"
+repo: "$repo_name"
+branch: "$branch"
+commit: "$commit"
+cwd: "$cwd"
+tags: [ai-session, done, $safe_agent]
+---
+
+# Session Done - $repo_name
+
+$body
+EOF_NOTE
+
+index_dir="$vault/AI Sessions"
+mkdir -p "$index_dir"
+index_file="$index_dir/INDEX.md"
+
+rel_link="AI Sessions/$year/$day/${basename_file%.md}"
+entry="- [[${rel_link}|$day $agent $repo_name]] - branch: \`$branch\` - session: \`$session_id\`"
+
+if [[ ! -f "$index_file" ]]; then
+  cat > "$index_file" <<'EOF_INDEX'
+# AI Session Index
+
+EOF_INDEX
+fi
+
+if ! rg -F --quiet "$basename_file" "$index_file" 2>/dev/null; then
+  printf '%s\n' "$entry" >> "$index_file"
+fi
+
+printf '%s\n' "$out_file"
