@@ -2,21 +2,24 @@
 set -euo pipefail
 
 DEFAULT_VAULT="/mnt/c/Users/richa/OneDrive/Documents/TheVault"
-ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/obsidian-done"
 CONFIG_FILE="$CONFIG_DIR/config.env"
 
+REPO="allmanr/done-bundle"
+REF="main"
 vault=""
 
 usage() {
   cat <<USAGE
-Usage: install.sh [--vault <path>]
+Usage: install.sh [--vault <path>] [--repo <owner/repo>] [--ref <git-ref>]
 
 Installs portable /done assets for Codex, Claude, Gemini, and Copilot.
 
 Options:
-  --vault <path>   Obsidian vault root path (writes OBSIDIAN_DONE_VAULT)
-  -h, --help       Show this help
+  --vault <path>       Obsidian vault root path (writes OBSIDIAN_DONE_VAULT)
+  --repo <owner/repo>  GitHub repo for remote asset fetch (default: allmanr/done-bundle)
+  --ref <git-ref>      Branch/tag/commit for remote asset fetch (default: main)
+  -h, --help           Show this help
 USAGE
 }
 
@@ -25,6 +28,14 @@ while [[ $# -gt 0 ]]; do
     --vault)
       shift
       vault="${1:-}"
+      ;;
+    --repo)
+      shift
+      REPO="${1:-}"
+      ;;
+    --ref)
+      shift
+      REF="${1:-}"
       ;;
     -h|--help)
       usage
@@ -39,22 +50,61 @@ while [[ $# -gt 0 ]]; do
   shift
  done
 
-mkdir -p "$HOME/.local/bin"
-install -m 0755 "$ROOT/bin/obsidian-done-note" "$HOME/.local/bin/obsidian-done-note"
+SCRIPT_PATH="${BASH_SOURCE[0]-}"
+if [[ -z "$SCRIPT_PATH" || ! -f "$SCRIPT_PATH" ]]; then
+  if [[ -f "$0" ]]; then
+    SCRIPT_PATH="$0"
+  else
+    SCRIPT_PATH=""
+  fi
+fi
 
-mkdir -p "$HOME/.codex/prompts" "$HOME/.codex/skills/done"
-install -m 0644 "$ROOT/templates/codex/prompts/done.md" "$HOME/.codex/prompts/done.md"
-install -m 0644 "$ROOT/templates/codex/skills/done/SKILL.md" "$HOME/.codex/skills/done/SKILL.md"
+ROOT=""
+if [[ -n "$SCRIPT_PATH" ]]; then
+  ROOT="$(cd -- "$(dirname -- "$SCRIPT_PATH")" && pwd)"
+fi
 
-mkdir -p "$HOME/.claude/skills/done"
-install -m 0644 "$ROOT/templates/claude/skills/done/SKILL.md" "$HOME/.claude/skills/done/SKILL.md"
+LOCAL_MODE=false
+if [[ -n "$ROOT" ]] && [[ -f "$ROOT/bin/obsidian-done-note" ]] && [[ -f "$ROOT/templates/codex/prompts/done.md" ]]; then
+  LOCAL_MODE=true
+fi
 
-mkdir -p "$HOME/.gemini/skills/done" "$HOME/.gemini/commands"
-install -m 0644 "$ROOT/templates/gemini/skills/done/SKILL.md" "$HOME/.gemini/skills/done/SKILL.md"
-install -m 0644 "$ROOT/templates/gemini/commands/done.toml" "$HOME/.gemini/commands/done.toml"
+REMOTE_BASE="https://raw.githubusercontent.com/$REPO/$REF"
+TMP_DIR="$(mktemp -d)"
+trap 'rm -rf "$TMP_DIR"' EXIT
 
-mkdir -p "$HOME/.copilot/skills/done"
-install -m 0644 "$ROOT/templates/copilot/skills/done/SKILL.md" "$HOME/.copilot/skills/done/SKILL.md"
+require_curl=false
+if [[ "$LOCAL_MODE" == false ]]; then
+  require_curl=true
+fi
+if [[ "$require_curl" == true ]] && ! command -v curl >/dev/null 2>&1; then
+  echo "curl is required for remote install mode" >&2
+  exit 1
+fi
+
+fetch_or_copy() {
+  local rel="$1"
+  local mode="$2"
+  local dest="$3"
+
+  mkdir -p "$(dirname "$dest")"
+
+  if [[ "$LOCAL_MODE" == true ]]; then
+    install -m "$mode" "$ROOT/$rel" "$dest"
+    return
+  fi
+
+  curl -fsSL "$REMOTE_BASE/$rel" -o "$TMP_DIR/$(basename "$rel")"
+  install -m "$mode" "$TMP_DIR/$(basename "$rel")" "$dest"
+}
+
+fetch_or_copy "bin/obsidian-done-note" 0755 "$HOME/.local/bin/obsidian-done-note"
+fetch_or_copy "templates/codex/prompts/done.md" 0644 "$HOME/.codex/prompts/done.md"
+fetch_or_copy "templates/codex/skills/done/SKILL.md" 0644 "$HOME/.codex/skills/done/SKILL.md"
+fetch_or_copy "templates/claude/skills/done/SKILL.md" 0644 "$HOME/.claude/skills/done/SKILL.md"
+fetch_or_copy "templates/gemini/skills/done/SKILL.md" 0644 "$HOME/.gemini/skills/done/SKILL.md"
+fetch_or_copy "templates/gemini/commands/done.toml" 0644 "$HOME/.gemini/commands/done.toml"
+fetch_or_copy "templates/copilot/skills/done/SKILL.md" 0644 "$HOME/.copilot/skills/done/SKILL.md"
 
 mkdir -p "$CONFIG_DIR"
 if [[ -n "$vault" ]]; then
@@ -80,4 +130,9 @@ echo "- $HOME/.gemini/commands/done.toml"
 echo "- $HOME/.copilot/skills/done/SKILL.md"
 echo "- $CONFIG_FILE"
 echo ""
+if [[ "$LOCAL_MODE" == true ]]; then
+  echo "Mode: local"
+else
+  echo "Mode: remote ($REPO@$REF)"
+fi
 echo "Restart each CLI to pick up changes."
