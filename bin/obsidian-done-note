@@ -3,6 +3,10 @@ set -euo pipefail
 
 DEFAULT_VAULT="/mnt/c/Users/richa/OneDrive/Documents/TheVault"
 CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/obsidian-done/config.env"
+SESSIONS_SUBDIR="AI Sessions"
+INDEX_FILENAME="INDEX.md"
+OPEN_LOOPS_FILENAME="OPEN_LOOPS.md"
+FIELD_SEP=$'\037'
 
 if [[ -f "$CONFIG_FILE" ]]; then
   # shellcheck disable=SC1090
@@ -12,10 +16,21 @@ fi
 vault="${OBSIDIAN_DONE_VAULT:-$DEFAULT_VAULT}"
 agent=""
 session_id=""
+repo_override=""
+run_reindex=false
+run_refresh_open_loops=false
+run_resume=false
+resume_max_items="${OBSIDIAN_DONE_RESUME_MAX_ITEMS:-12}"
+reindex_on_write="${OBSIDIAN_DONE_REINDEX_ON_WRITE:-1}"
+open_loops_on_write="${OBSIDIAN_DONE_OPEN_LOOPS_ON_WRITE:-1}"
 
 usage() {
   cat <<'USAGE'
-Usage: obsidian-done-note [--vault <path>] [--agent <name>] [--session-id <id>]
+Usage:
+  obsidian-done-note [--vault <path>] [--agent <name>] [--session-id <id>]
+  obsidian-done-note --reindex [--vault <path>]
+  obsidian-done-note --refresh-open-loops [--vault <path>]
+  obsidian-done-note --resume [--vault <path>] [--repo <name>] [--resume-max-items <n>]
 
 Reads markdown body from stdin and writes an Obsidian session note.
 If stdin is empty, writes a template body.
@@ -24,6 +39,9 @@ Config:
 - Reads OBSIDIAN_DONE_VAULT from:
   1) process env
   2) ${XDG_CONFIG_HOME:-~/.config}/obsidian-done/config.env
+- OBSIDIAN_DONE_REINDEX_ON_WRITE defaults to 1
+- OBSIDIAN_DONE_OPEN_LOOPS_ON_WRITE defaults to 1
+- OBSIDIAN_DONE_RESUME_MAX_ITEMS defaults to 12
 USAGE
 }
 
@@ -33,6 +51,298 @@ trim() {
 
 sanitize() {
   printf '%s' "$1" | tr -cs 'A-Za-z0-9._-' '-'
+}
+
+extract_frontmatter_value() {
+  local file="$1"
+  local key="$2"
+  awk -v key="$key" '
+    BEGIN { in_frontmatter = 0 }
+    NR == 1 && $0 == "---" { in_frontmatter = 1; next }
+    in_frontmatter && $0 == "---" { exit }
+    in_frontmatter && $0 ~ ("^" key ":[[:space:]]*") {
+      value = $0
+      sub("^" key ":[[:space:]]*", "", value)
+      if (value ~ /^".*"$/) {
+        sub(/^"/, "", value)
+        sub(/"$/, "", value)
+      }
+      print value
+      exit
+    }
+  ' "$file"
+}
+
+list_session_notes() {
+  local sessions_dir="$1"
+  if [[ ! -d "$sessions_dir" ]]; then
+    return 0
+  fi
+
+  find "$sessions_dir" -type f -name "*.md" -print0 2>/dev/null \
+    | while IFS= read -r -d '' note_file; do
+        local rel
+        rel="${note_file#"$sessions_dir"/}"
+        if [[ "$rel" =~ ^[0-9]{4}/[0-9]{4}-[0-9]{2}-[0-9]{2}/[^/]+\.md$ ]]; then
+          printf '%s\0' "$note_file"
+        fi
+      done \
+    | LC_ALL=C sort -z
+}
+
+collect_open_loop_items() {
+  local file="$1"
+  awk -v sep="$FIELD_SEP" '
+    BEGIN { section = "" }
+    $0 == "## Open Questions" { section = "Open Question"; next }
+    $0 == "## Next Steps" { section = "Next Step"; next }
+    $0 ~ /^## / { section = ""; next }
+    section == "" { next }
+    {
+      item = ""
+      if ($0 ~ /^- /) {
+        item = substr($0, 3)
+      } else if ($0 ~ /^[0-9]+\.[[:space:]]+/) {
+        item = $0
+        sub(/^[0-9]+\.[[:space:]]+/, "", item)
+      } else {
+        next
+      }
+
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", item)
+      lower = tolower(item)
+      if (item == "" || lower == "-" || lower == "none" || lower == "none." || lower == "n/a" || lower == "n/a.") {
+        next
+      }
+      if (lower ~ /^\[x\]/) {
+        next
+      }
+      print section sep item
+    }
+  ' "$file"
+}
+
+collect_open_loop_entries() {
+  local sessions_dir="$1"
+  local out_file="$2"
+  : > "$out_file"
+
+  while IFS= read -r -d '' note_file; do
+    local rel rel_no_ext day base stamp
+    local repo_value branch_value agent_value
+
+    rel="${note_file#"$vault"/}"
+    rel="${rel#/}"
+    rel_no_ext="${rel%.md}"
+    day="$(basename "$(dirname "$note_file")")"
+    base="$(basename "$note_file")"
+    stamp="${base:0:15}"
+
+    repo_value="$(extract_frontmatter_value "$note_file" "repo")"
+    branch_value="$(extract_frontmatter_value "$note_file" "branch")"
+    agent_value="$(extract_frontmatter_value "$note_file" "agent")"
+
+    [[ -z "$repo_value" ]] && repo_value="unknown"
+    [[ -z "$branch_value" ]] && branch_value="unknown"
+    [[ -z "$agent_value" ]] && agent_value="unknown"
+
+    while IFS="$FIELD_SEP" read -r item_kind item_text; do
+      [[ -z "$item_kind" || -z "$item_text" ]] && continue
+      printf '%s%s%s%s%s%s%s%s%s%s%s%s%s%s%s\n' \
+        "$repo_value" "$FIELD_SEP" \
+        "$branch_value" "$FIELD_SEP" \
+        "$day" "$FIELD_SEP" \
+        "$stamp" "$FIELD_SEP" \
+        "$agent_value" "$FIELD_SEP" \
+        "$item_kind" "$FIELD_SEP" \
+        "$item_text" "$FIELD_SEP" \
+        "$rel_no_ext" >> "$out_file"
+    done < <(collect_open_loop_items "$note_file")
+  done < <(list_session_notes "$sessions_dir")
+}
+
+rebuild_index() {
+  local index_file="$1"
+  local quiet="${2:-0}"
+  local tmp_file
+  tmp_file="$(mktemp)"
+
+  {
+    printf '# AI Session Index\n\n'
+
+    while IFS= read -r -d '' note_file; do
+      local rel rel_no_ext day agent_value repo_value branch_value session_value
+      rel="${note_file#"$vault"/}"
+      rel="${rel#/}"
+      rel_no_ext="${rel%.md}"
+      day="$(basename "$(dirname "$note_file")")"
+
+      agent_value="$(extract_frontmatter_value "$note_file" "agent")"
+      repo_value="$(extract_frontmatter_value "$note_file" "repo")"
+      branch_value="$(extract_frontmatter_value "$note_file" "branch")"
+      session_value="$(extract_frontmatter_value "$note_file" "session_id")"
+
+      [[ -z "$agent_value" ]] && agent_value="unknown"
+      [[ -z "$repo_value" ]] && repo_value="unknown"
+      [[ -z "$branch_value" ]] && branch_value="unknown"
+      [[ -z "$session_value" ]] && session_value="unknown"
+
+      printf -- '- [[%s|%s %s %s]] - branch: `%s` - session: `%s`\n' \
+        "$rel_no_ext" "$day" "$agent_value" "$repo_value" "$branch_value" "$session_value"
+    done < <(list_session_notes "$sessions_dir")
+  } > "$tmp_file"
+
+  mv "$tmp_file" "$index_file"
+
+  if [[ "$quiet" != "1" ]]; then
+    printf '%s\n' "$index_file"
+  fi
+}
+
+refresh_open_loops() {
+  local open_loops_file="$1"
+  local quiet="${2:-0}"
+  local entries_file sorted_file tmp_file
+  entries_file="$(mktemp)"
+  sorted_file="$(mktemp)"
+  tmp_file="$(mktemp)"
+
+  collect_open_loop_entries "$sessions_dir" "$entries_file"
+  if [[ -s "$entries_file" ]]; then
+    LC_ALL=C sort -t "$FIELD_SEP" -k1,1 -k2,2 -k3,3r -k4,4r -k6,6 "$entries_file" > "$sorted_file"
+  else
+    : > "$sorted_file"
+  fi
+
+  {
+    printf '# AI Session Open Loops\n\n'
+    printf '_Updated: %s_\n\n' "$(date -Iseconds)"
+    printf '_Derived from unresolved bullets in `## Open Questions` and `## Next Steps`._\n\n'
+
+    if [[ ! -s "$sorted_file" ]]; then
+      printf '_No open loops found._\n'
+    else
+      local current_repo=""
+      local current_branch=""
+
+      while IFS="$FIELD_SEP" read -r repo_value branch_value day stamp agent_value item_kind item_text rel_no_ext; do
+        [[ -z "$repo_value" || -z "$branch_value" || -z "$day" || -z "$item_kind" || -z "$item_text" || -z "$rel_no_ext" ]] && continue
+
+        if [[ "$repo_value" != "$current_repo" ]]; then
+          [[ -n "$current_repo" ]] && printf '\n'
+          printf '## %s\n\n' "$repo_value"
+          current_repo="$repo_value"
+          current_branch=""
+        fi
+
+        if [[ "$branch_value" != "$current_branch" ]]; then
+          printf '### %s\n' "$branch_value"
+          current_branch="$branch_value"
+        fi
+
+        printf -- '- %s `%s` %s: %s ([[%s|session note]])\n' \
+          "$day" "$agent_value" "$item_kind" "$item_text" "$rel_no_ext"
+      done < "$sorted_file"
+    fi
+  } > "$tmp_file"
+
+  mv "$tmp_file" "$open_loops_file"
+  rm -f "$entries_file" "$sorted_file"
+
+  if [[ "$quiet" != "1" ]]; then
+    printf '%s\n' "$open_loops_file"
+  fi
+}
+
+print_resume_context() {
+  local repo_target="$1"
+  local resume_limit="$2"
+  local entries_file filtered_file sorted_file
+  local notes_file
+  entries_file="$(mktemp)"
+  filtered_file="$(mktemp)"
+  sorted_file="$(mktemp)"
+  notes_file="$(mktemp)"
+
+  collect_open_loop_entries "$sessions_dir" "$entries_file"
+  awk -F "$FIELD_SEP" -v target="$repo_target" '$1 == target' "$entries_file" > "$filtered_file"
+  if [[ -s "$filtered_file" ]]; then
+    LC_ALL=C sort -t "$FIELD_SEP" -k3,3r -k4,4r -k6,6 "$filtered_file" > "$sorted_file"
+  else
+    : > "$sorted_file"
+  fi
+
+  printf '# Resume Context - %s\n\n' "$repo_target"
+  printf 'Generated: `%s`\n\n' "$(date -Iseconds)"
+
+  mapfile -d '' repo_notes < <(list_session_notes "$sessions_dir")
+  for ((i = ${#repo_notes[@]} - 1; i >= 0; i--)); do
+    note_file="${repo_notes[i]}"
+    note_repo="$(extract_frontmatter_value "$note_file" "repo")"
+    if [[ "$note_repo" == "$repo_target" ]]; then
+      rel="${note_file#"$vault"/}"
+      rel="${rel#/}"
+      rel_no_ext="${rel%.md}"
+      day="$(basename "$(dirname "$note_file")")"
+      agent_value="$(extract_frontmatter_value "$note_file" "agent")"
+      printf '%s%s%s%s%s\n' "$day" "$FIELD_SEP" "$agent_value" "$FIELD_SEP" "$rel_no_ext" >> "$notes_file"
+    fi
+  done
+
+  if [[ -s "$notes_file" ]]; then
+    printf '## Latest Session Notes\n'
+    note_count=0
+    while IFS="$FIELD_SEP" read -r day agent_value rel_no_ext; do
+      printf -- '- [[%s|%s %s %s]]\n' "$rel_no_ext" "$day" "$agent_value" "$repo_target"
+      note_count=$((note_count + 1))
+      if (( note_count >= 5 )); then
+        break
+      fi
+    done < "$notes_file"
+    printf '\n'
+  else
+    printf '_No session notes found for this repo._\n'
+    rm -f "$entries_file" "$filtered_file" "$sorted_file" "$notes_file"
+    return 0
+  fi
+
+  open_question_count=0
+  next_step_count=0
+
+  printf '## Open Questions\n'
+  if [[ -s "$sorted_file" ]]; then
+    while IFS="$FIELD_SEP" read -r repo_value branch_value day stamp agent_value item_kind item_text rel_no_ext; do
+      [[ "$item_kind" != "Open Question" ]] && continue
+      printf -- '- [%s] `%s` `%s`: %s ([[%s|note]])\n' \
+        "$day" "$agent_value" "$branch_value" "$item_text" "$rel_no_ext"
+      open_question_count=$((open_question_count + 1))
+      if (( open_question_count >= resume_limit )); then
+        break
+      fi
+    done < "$sorted_file"
+  fi
+  if (( open_question_count == 0 )); then
+    printf -- '- None captured.\n'
+  fi
+  printf '\n'
+
+  printf '## Next Steps\n'
+  if [[ -s "$sorted_file" ]]; then
+    while IFS="$FIELD_SEP" read -r repo_value branch_value day stamp agent_value item_kind item_text rel_no_ext; do
+      [[ "$item_kind" != "Next Step" ]] && continue
+      printf -- '- [%s] `%s` `%s`: %s ([[%s|note]])\n' \
+        "$day" "$agent_value" "$branch_value" "$item_text" "$rel_no_ext"
+      next_step_count=$((next_step_count + 1))
+      if (( next_step_count >= resume_limit )); then
+        break
+      fi
+    done < "$sorted_file"
+  fi
+  if (( next_step_count == 0 )); then
+    printf -- '- None captured.\n'
+  fi
+
+  rm -f "$entries_file" "$filtered_file" "$sorted_file" "$notes_file"
 }
 
 detect_agent() {
@@ -131,6 +441,23 @@ while [[ $# -gt 0 ]]; do
       shift
       session_id="${1:-}"
       ;;
+    --repo)
+      shift
+      repo_override="${1:-}"
+      ;;
+    --reindex)
+      run_reindex=true
+      ;;
+    --refresh-open-loops)
+      run_refresh_open_loops=true
+      ;;
+    --resume)
+      run_resume=true
+      ;;
+    --resume-max-items)
+      shift
+      resume_max_items="${1:-}"
+      ;;
     -h|--help)
       usage
       exit 0
@@ -144,18 +471,50 @@ while [[ $# -gt 0 ]]; do
   shift
  done
 
-if [[ -z "$agent" ]]; then
-  agent="$(detect_agent)"
-fi
-
-if [[ -z "$session_id" ]]; then
-  session_id="$(detect_session_id)"
+if ! [[ "$resume_max_items" =~ ^[0-9]+$ ]] || (( resume_max_items < 1 )); then
+  echo "--resume-max-items must be a positive integer: $resume_max_items" >&2
+  exit 2
 fi
 
 if [[ ! -d "$vault" ]]; then
   echo "Vault path does not exist: $vault" >&2
   echo "Set OBSIDIAN_DONE_VAULT in $CONFIG_FILE or pass --vault." >&2
   exit 1
+fi
+
+sessions_dir="$vault/$SESSIONS_SUBDIR"
+index_file="$sessions_dir/$INDEX_FILENAME"
+open_loops_file="$sessions_dir/$OPEN_LOOPS_FILENAME"
+mkdir -p "$sessions_dir"
+
+if [[ "$run_reindex" == true ]]; then
+  rebuild_index "$index_file" 0
+fi
+
+if [[ "$run_refresh_open_loops" == true ]]; then
+  refresh_open_loops "$open_loops_file" 0
+fi
+
+if [[ "$run_resume" == true ]]; then
+  resume_repo="$repo_override"
+  if [[ -z "$resume_repo" ]]; then
+    repo_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+    resume_repo="$(basename "$repo_root")"
+  fi
+  print_resume_context "$resume_repo" "$resume_max_items"
+  exit 0
+fi
+
+if [[ "$run_reindex" == true || "$run_refresh_open_loops" == true ]]; then
+  exit 0
+fi
+
+if [[ -z "$agent" ]]; then
+  agent="$(detect_agent)"
+fi
+
+if [[ -z "$session_id" ]]; then
+  session_id="$(detect_session_id)"
 fi
 
 repo_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
@@ -173,7 +532,7 @@ safe_agent="$(sanitize "$agent")"
 safe_repo="$(sanitize "$repo_name")"
 safe_session="$(sanitize "$session_id")"
 
-notes_dir="$vault/AI Sessions/$year/$day"
+notes_dir="$sessions_dir/$year/$day"
 mkdir -p "$notes_dir"
 
 basename_file="${ts}-${safe_agent}-${safe_repo}-${safe_session}.md"
@@ -201,22 +560,12 @@ tags: [ai-session, done, $safe_agent]
 $body
 EOF_NOTE
 
-index_dir="$vault/AI Sessions"
-mkdir -p "$index_dir"
-index_file="$index_dir/INDEX.md"
-
-rel_link="AI Sessions/$year/$day/${basename_file%.md}"
-entry="- [[${rel_link}|$day $agent $repo_name]] - branch: \`$branch\` - session: \`$session_id\`"
-
-if [[ ! -f "$index_file" ]]; then
-  cat > "$index_file" <<'EOF_INDEX'
-# AI Session Index
-
-EOF_INDEX
+if [[ "$reindex_on_write" != "0" ]]; then
+  rebuild_index "$index_file" 1
 fi
 
-if ! rg -F --quiet "$basename_file" "$index_file" 2>/dev/null; then
-  printf '%s\n' "$entry" >> "$index_file"
+if [[ "$open_loops_on_write" != "0" ]]; then
+  refresh_open_loops "$open_loops_file" 1
 fi
 
 printf '%s\n' "$out_file"

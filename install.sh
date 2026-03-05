@@ -100,11 +100,17 @@ fetch_or_copy() {
 
 fetch_or_copy "bin/obsidian-done-note" 0755 "$HOME/.local/bin/obsidian-done-note"
 fetch_or_copy "templates/codex/prompts/done.md" 0644 "$HOME/.codex/prompts/done.md"
+fetch_or_copy "templates/codex/prompts/start.md" 0644 "$HOME/.codex/prompts/start.md"
 fetch_or_copy "templates/codex/skills/done/SKILL.md" 0644 "$HOME/.codex/skills/done/SKILL.md"
+fetch_or_copy "templates/codex/skills/start/SKILL.md" 0644 "$HOME/.codex/skills/start/SKILL.md"
 fetch_or_copy "templates/claude/skills/done/SKILL.md" 0644 "$HOME/.claude/skills/done/SKILL.md"
+fetch_or_copy "templates/claude/skills/start/SKILL.md" 0644 "$HOME/.claude/skills/start/SKILL.md"
 fetch_or_copy "templates/gemini/skills/done/SKILL.md" 0644 "$HOME/.gemini/skills/done/SKILL.md"
+fetch_or_copy "templates/gemini/skills/start/SKILL.md" 0644 "$HOME/.gemini/skills/start/SKILL.md"
 fetch_or_copy "templates/gemini/commands/done.toml" 0644 "$HOME/.gemini/commands/done.toml"
+fetch_or_copy "templates/gemini/commands/start.toml" 0644 "$HOME/.gemini/commands/start.toml"
 fetch_or_copy "templates/copilot/skills/done/SKILL.md" 0644 "$HOME/.copilot/skills/done/SKILL.md"
+fetch_or_copy "templates/copilot/skills/start/SKILL.md" 0644 "$HOME/.copilot/skills/start/SKILL.md"
 
 mkdir -p "$CONFIG_DIR"
 if [[ -n "$vault" ]]; then
@@ -120,14 +126,20 @@ OBSIDIAN_DONE_VAULT="$DEFAULT_VAULT"
 EOF_CONFIG
 fi
 
-echo "Installed /done assets:"
+echo "Installed /done + /start assets:"
 echo "- $HOME/.local/bin/obsidian-done-note"
 echo "- $HOME/.codex/prompts/done.md"
+echo "- $HOME/.codex/prompts/start.md"
 echo "- $HOME/.codex/skills/done/SKILL.md"
+echo "- $HOME/.codex/skills/start/SKILL.md"
 echo "- $HOME/.claude/skills/done/SKILL.md"
+echo "- $HOME/.claude/skills/start/SKILL.md"
 echo "- $HOME/.gemini/skills/done/SKILL.md"
+echo "- $HOME/.gemini/skills/start/SKILL.md"
 echo "- $HOME/.gemini/commands/done.toml"
+echo "- $HOME/.gemini/commands/start.toml"
 echo "- $HOME/.copilot/skills/done/SKILL.md"
+echo "- $HOME/.copilot/skills/start/SKILL.md"
 echo "- $CONFIG_FILE"
 echo ""
 if [[ "$LOCAL_MODE" == true ]]; then
