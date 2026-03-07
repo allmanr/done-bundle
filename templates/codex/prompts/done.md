@@ -12,7 +12,13 @@ Requirements:
 - `## Next Steps`
 - `## Risks or Watchouts`
 
-2. Persist it by running:
+2. Make the first bullet under `## What Changed` a one-line session summary.
+
+3. Mention concrete PR numbers, issue numbers, and file paths when relevant.
+
+4. If a section has nothing to report, write `- None.`
+
+5. Persist it by running:
 
 ```bash
 cat <<'EOF_DONE_NOTE' | $HOME/.local/bin/obsidian-done-note
@@ -20,5 +26,5 @@ cat <<'EOF_DONE_NOTE' | $HOME/.local/bin/obsidian-done-note
 EOF_DONE_NOTE
 ```
 
-3. Reply with only:
+6. Reply with only:
 `Saved <absolute-path>`

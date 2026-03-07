@@ -13,8 +13,11 @@ description: Save a durable end-of-session handoff note to Obsidian. Use when th
 - `## Risks or Watchouts`
 
 2. Keep content factual and specific to this session.
+3. Make the first bullet under `## What Changed` a one-line session summary.
+4. Mention concrete PR numbers, issue numbers, and file paths when relevant.
+5. If a section has nothing to report, write `- None.`
 
-3. Write the handoff to Obsidian by running this shell command with the generated markdown body:
+6. Write the handoff to Obsidian by running this shell command with the generated markdown body:
 
 ```bash
 cat <<'EOF_DONE_NOTE' | $HOME/.local/bin/obsidian-done-note
@@ -22,6 +25,6 @@ cat <<'EOF_DONE_NOTE' | $HOME/.local/bin/obsidian-done-note
 EOF_DONE_NOTE
 ```
 
-4. Reply with:
+7. Reply with:
 - The saved file path.
 - A one-line summary.

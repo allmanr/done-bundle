@@ -3,6 +3,7 @@ set -euo pipefail
 
 DEFAULT_VAULT="/mnt/c/Users/richa/OneDrive/Documents/TheVault"
 CONFIG_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/obsidian-done/config.env"
+AUTO_REINDEX="${OBSIDIAN_DONE_AUTO_REINDEX:-1}"
 
 if [[ -f "$CONFIG_FILE" ]]; then
   # shellcheck disable=SC1090
@@ -12,10 +13,11 @@ fi
 vault="${OBSIDIAN_DONE_VAULT:-$DEFAULT_VAULT}"
 agent=""
 session_id=""
+reindex_only=false
 
 usage() {
   cat <<'USAGE'
-Usage: obsidian-done-note [--vault <path>] [--agent <name>] [--session-id <id>]
+Usage: obsidian-done-note [--vault <path>] [--agent <name>] [--session-id <id>] [--reindex]
 
 Reads markdown body from stdin and writes an Obsidian session note.
 If stdin is empty, writes a template body.
@@ -35,8 +37,52 @@ sanitize() {
   printf '%s' "$1" | tr -cs 'A-Za-z0-9._-' '-'
 }
 
+script_dir() {
+  local source_path
+  source_path="${BASH_SOURCE[0]-$0}"
+  cd -- "$(dirname -- "$source_path")" && pwd
+}
+
+python_helper() {
+  local helper
+  helper="$(script_dir)/../lib/obsidian-done/session_index.py"
+  if [[ -f "$helper" ]]; then
+    printf '%s' "$helper"
+    return 0
+  fi
+  echo "Unable to locate session_index.py helper" >&2
+  exit 1
+}
+
+realpath_fallback() {
+  python3 - "$1" <<'PY'
+import os
+import sys
+
+print(os.path.realpath(sys.argv[1]))
+PY
+}
+
+canonical_repo_from_git() {
+  local repo_root="$1"
+  local common_dir
+  common_dir="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+  if [[ -n "$common_dir" ]]; then
+    common_dir="$(realpath_fallback "$common_dir")"
+    if [[ "$(basename "$common_dir")" == ".git" ]]; then
+      basename "$(dirname "$common_dir")"
+      return 0
+    fi
+  fi
+  basename "$repo_root"
+}
+
 detect_agent() {
   local pid comm cmdline parent
+  if [[ -n "${COPILOT_SESSION_ID:-}" || -n "${GITHUB_COPILOT_SESSION_ID:-}" ]]; then
+    printf 'copilot'
+    return 0
+  fi
   pid="${PPID:-}"
   local i=0
   while [[ -n "$pid" && "$pid" != "0" && $i -lt 10 ]]; do
@@ -51,19 +97,19 @@ detect_agent() {
     esac
 
     case "$cmdline" in
-      *"/codex"*|*" codex "*)
+      codex|codex\ *|*"/codex"*|*" codex "*)
         printf 'codex'
         return 0
         ;;
-      *"/claude"*|*" claude "*)
+      claude|claude\ *|*"/claude"*|*" claude "*)
         printf 'claude'
         return 0
         ;;
-      *"/gemini"*|*" gemini "*)
+      gemini|gemini\ *|*"/gemini"*|*" gemini "*)
         printf 'gemini'
         return 0
         ;;
-      *"/copilot"*|*" copilot "*)
+      copilot|copilot\ *|*"/copilot"*|*" copilot "*)
         printf 'copilot'
         return 0
         ;;
@@ -79,6 +125,14 @@ detect_agent() {
 
 detect_session_id() {
   local detected=""
+  if [[ -n "${COPILOT_SESSION_ID:-}" ]]; then
+    printf '%s' "$COPILOT_SESSION_ID"
+    return 0
+  fi
+  if [[ -n "${GITHUB_COPILOT_SESSION_ID:-}" ]]; then
+    printf '%s' "$GITHUB_COPILOT_SESSION_ID"
+    return 0
+  fi
   case "$agent" in
     codex)
       local latest_codex
@@ -101,7 +155,7 @@ detect_session_id() {
         detected="$(basename "$latest_gemini" .json)"
       fi
       ;;
-    copilot)
+    copilot|unknown)
       local latest_copilot
       latest_copilot="$(ls -1dt "$HOME/.copilot/session-state"/* 2>/dev/null | head -n1 || true)"
       if [[ -n "$latest_copilot" ]]; then
@@ -131,6 +185,9 @@ while [[ $# -gt 0 ]]; do
       shift
       session_id="${1:-}"
       ;;
+    --reindex)
+      reindex_only=true
+      ;;
     -h|--help)
       usage
       exit 0
@@ -142,7 +199,7 @@ while [[ $# -gt 0 ]]; do
       ;;
   esac
   shift
- done
+done
 
 if [[ -z "$agent" ]]; then
   agent="$(detect_agent)"
@@ -152,14 +209,25 @@ if [[ -z "$session_id" ]]; then
   session_id="$(detect_session_id)"
 fi
 
+if [[ "$agent" == "unknown" && "$session_id" =~ ^[0-9a-fA-F-]{36}$ && -d "$HOME/.copilot/session-state/$session_id" ]]; then
+  agent="copilot"
+fi
+
 if [[ ! -d "$vault" ]]; then
   echo "Vault path does not exist: $vault" >&2
   echo "Set OBSIDIAN_DONE_VAULT in $CONFIG_FILE or pass --vault." >&2
   exit 1
 fi
 
+if [[ "$reindex_only" == true ]]; then
+  python3 "$(python_helper)" reindex --vault "$vault"
+  printf '%s\n' "$vault/AI Sessions"
+  exit 0
+fi
+
 repo_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
-repo_name="$(basename "$repo_root")"
+repo_name="$(canonical_repo_from_git "$repo_root")"
+worktree_name="$(basename "$repo_root")"
 branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "no-git")"
 commit="$(git rev-parse --short HEAD 2>/dev/null || echo "")"
 
@@ -177,6 +245,13 @@ notes_dir="$vault/AI Sessions/$year/$day"
 mkdir -p "$notes_dir"
 
 basename_file="${ts}-${safe_agent}-${safe_repo}-${safe_session}.md"
+if [[ -e "$notes_dir/$basename_file" ]]; then
+  suffix=1
+  while [[ -e "$notes_dir/${basename_file%.md}-$suffix.md" ]]; do
+    suffix=$((suffix + 1))
+  done
+  basename_file="${basename_file%.md}-$suffix.md"
+fi
 out_file="$notes_dir/$basename_file"
 
 body="$(cat)"
@@ -184,39 +259,24 @@ if [[ -z "$(printf '%s' "$body" | trim)" ]]; then
   body=$'## What Changed\n- \n\n## Key Decisions\n- \n\n## Open Questions\n- \n\n## Next Steps\n- \n\n## Risks or Watchouts\n- '
 fi
 
-cat > "$out_file" <<EOF_NOTE
----
-created: "$now_iso"
-agent: "$agent"
-session_id: "$session_id"
-repo: "$repo_name"
-branch: "$branch"
-commit: "$commit"
-cwd: "$cwd"
-tags: [ai-session, done, $safe_agent]
----
+body_file="$(mktemp)"
+trap 'rm -f "$body_file"' EXIT
+printf '%s' "$body" > "$body_file"
 
-# Session Done - $repo_name
+python3 "$(python_helper)" write-note \
+  --body-file "$body_file" \
+  --out-file "$out_file" \
+  --captured-at "$now_iso" \
+  --agent "$agent" \
+  --conversation-id "$session_id" \
+  --repo "$repo_name" \
+  --worktree-name "$worktree_name" \
+  --branch "$branch" \
+  --commit "$commit" \
+  --cwd "$cwd"
 
-$body
-EOF_NOTE
-
-index_dir="$vault/AI Sessions"
-mkdir -p "$index_dir"
-index_file="$index_dir/INDEX.md"
-
-rel_link="AI Sessions/$year/$day/${basename_file%.md}"
-entry="- [[${rel_link}|$day $agent $repo_name]] - branch: \`$branch\` - session: \`$session_id\`"
-
-if [[ ! -f "$index_file" ]]; then
-  cat > "$index_file" <<'EOF_INDEX'
-# AI Session Index
-
-EOF_INDEX
-fi
-
-if ! rg -F --quiet "$basename_file" "$index_file" 2>/dev/null; then
-  printf '%s\n' "$entry" >> "$index_file"
+if [[ "$AUTO_REINDEX" != "0" ]]; then
+  python3 "$(python_helper)" reindex --vault "$vault"
 fi
 
 printf '%s\n' "$out_file"
