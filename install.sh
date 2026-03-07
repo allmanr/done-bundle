@@ -99,6 +99,7 @@ fetch_or_copy() {
 }
 
 fetch_or_copy "bin/obsidian-done-note" 0755 "$HOME/.local/bin/obsidian-done-note"
+fetch_or_copy "lib/obsidian-done/session_index.py" 0755 "$HOME/.local/lib/obsidian-done/session_index.py"
 fetch_or_copy "templates/codex/prompts/done.md" 0644 "$HOME/.codex/prompts/done.md"
 fetch_or_copy "templates/codex/skills/done/SKILL.md" 0644 "$HOME/.codex/skills/done/SKILL.md"
 fetch_or_copy "templates/claude/skills/done/SKILL.md" 0644 "$HOME/.claude/skills/done/SKILL.md"
@@ -122,6 +123,7 @@ fi
 
 echo "Installed /done assets:"
 echo "- $HOME/.local/bin/obsidian-done-note"
+echo "- $HOME/.local/lib/obsidian-done/session_index.py"
 echo "- $HOME/.codex/prompts/done.md"
 echo "- $HOME/.codex/skills/done/SKILL.md"
 echo "- $HOME/.claude/skills/done/SKILL.md"
