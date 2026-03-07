@@ -748,7 +748,8 @@ def write_sqlite(records: list[dict[str, Any]], path: Path) -> None:
         connection.execute(
             """
             CREATE TABLE sessions (
-                note_id TEXT PRIMARY KEY,
+                path TEXT PRIMARY KEY,
+                note_id TEXT NOT NULL,
                 captured_at TEXT NOT NULL,
                 agent TEXT NOT NULL,
                 conversation_id TEXT NOT NULL,
@@ -768,7 +769,6 @@ def write_sqlite(records: list[dict[str, Any]], path: Path) -> None:
                 warnings_json TEXT NOT NULL,
                 open_loops_count INTEGER NOT NULL,
                 link TEXT NOT NULL,
-                path TEXT NOT NULL,
                 body TEXT NOT NULL
             )
             """
@@ -812,9 +812,33 @@ def write_sqlite(records: list[dict[str, Any]], path: Path) -> None:
         for record in records:
             connection.execute(
                 """
-                INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO sessions (
+                    path,
+                    note_id,
+                    captured_at,
+                    agent,
+                    conversation_id,
+                    repo,
+                    canonical_repo,
+                    worktree_name,
+                    branch,
+                    commit_sha,
+                    cwd,
+                    title,
+                    summary,
+                    kind,
+                    status,
+                    issues_json,
+                    prs_json,
+                    topics_json,
+                    warnings_json,
+                    open_loops_count,
+                    link,
+                    body
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
+                    record["path"],
                     record["note_id"],
                     record["captured_at"],
                     record["agent"],
@@ -835,7 +859,6 @@ def write_sqlite(records: list[dict[str, Any]], path: Path) -> None:
                     json.dumps(record["warnings"], ensure_ascii=True),
                     record["open_loops_count"],
                     record["link"],
-                    record["path"],
                     record["body"],
                 ),
             )
